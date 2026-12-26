@@ -41,6 +41,7 @@ def get_peft_model_state_dict(model, state_dict=None, adapter_name="default"):
         PeftType.SMOLORA,
         PeftType.CLMOE,
         PeftType.MOE_LORA_CRAM,
+        PeftType.PURELORA,
     ):
         # to_return = lora_state_dict(model, bias=model.peft_config.bias)
         # adapted from `https://github.com/microsoft/LoRA/blob/main/loralib/utils.py`
@@ -125,6 +126,7 @@ def set_peft_model_state_dict(model, peft_model_state_dict, adapter_name="defaul
         PeftType.SMOLORA,
         PeftType.CLMOE,
         PeftType.MOE_LORA_CRAM,
+        PeftType.PURELORA,
     ):
         peft_model_state_dict = {}
         parameter_prefix = "ia3_" if config.peft_type == PeftType.IA3 else "lora_"

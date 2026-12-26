@@ -41,6 +41,7 @@ class PeftType(str, enum.Enum):
     CLMOE = "CLMOE"
     MOE_LORA_DisCo = "MOE_LORA_DisCo"
     MOE_LORA_CRAM = "MOE_LORA_CRAM"
+    PURELORA = "PURELORA"
     MODAL_PROMPT = "MODAL_PROMPT"
 
 
