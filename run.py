@@ -1262,6 +1262,11 @@ def cmd_infer(args: argparse.Namespace) -> int:
             eval_task = task["eval"].get("eval_task") or EVAL_TASK_MAP.get(task["name"])
             if eval_task is None:
                 raise RuntimeError(f"No evaluation task mapping for {task['name']}")
+            if args.benchmark == "flex" and eval_task != "flex":
+                # Native FLEX metrics validate coverage themselves; shared Prism metrics do not.
+                from backbone.shared.eval.eval_flex import load_checked_predictions
+
+                load_checked_predictions(task["test_data_path"], merged_file)
             eval_cmd = [sys.executable, "-m", "backbone.shared.eval.eval_unified", eval_task]
             if eval_task != "gqa":
                 eval_cmd.extend(["--result-file", str(merged_file), "--output-dir", str(result_dir)])

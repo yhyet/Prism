@@ -43,7 +43,7 @@ INFER_DEFAULTS = {
     "gpus": "0,1",
     "backbone": "internvl",
     "checkpoint_task": "5",
-    "checkpoint_suffix": "_internvl",
+    "checkpoint_suffix": None,  # derive from the selected backbone
     "stage": "last",
     "method": "same",
     "temperature": "0",

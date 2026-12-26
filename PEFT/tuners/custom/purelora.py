@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from transformers.pytorch_utils import Conv1D
 
 from ...utils import PeftType, transpose
-from ..standard.lora import Linear, LoraConfig, LoraModel
+from ..standard.lora import Linear, LoraConfig, LoraLayer, LoraModel
 
 
 @dataclass
@@ -32,6 +32,9 @@ class PureLoRAModel(LoraModel):
             in_features, out_features = target.in_features, target.out_features
         else:
             raise ValueError(f"Target module {target} not supported by PureLoRA.")
+        # A Linear subclass may own packed weights and a custom matmul (e.g. bitsandbytes).
+        if not is_conv and type(target) is not nn.Linear:
+            return _WrappedPureLoRALinear(adapter_name, target, lora_config, self.model.training)
         return PureLoRALinear(
             adapter_name,
             in_features,
@@ -47,6 +50,13 @@ class PureLoRAModel(LoraModel):
             cur_task=lora_config.cur_task,
             train_signal=self.model.training,
         )
+
+    def _replace_module(self, parent_module, child_name, new_module, old_module):
+        if isinstance(new_module, _WrappedPureLoRALinear):
+            # Do not register the same packed weight again on the wrapper.
+            setattr(parent_module, child_name, new_module)
+        else:
+            super()._replace_module(parent_module, child_name, new_module, old_module)
 
 
 class PureLoRAExpert(nn.Module):
@@ -137,17 +147,26 @@ class PureLoRALinear(Linear):
         cur_task=0,
         **kwargs,
     ):
+        self._init_slots(expert_num, cur_task)
+        super().__init__(
+            adapter_name, in_features, out_features, r, lora_alpha, lora_dropout, fan_in_fan_out, **kwargs
+        )
+        self._init_router(train_signal)
+
+    def _init_slots(self, expert_num, cur_task):
         self.expert_num = int(expert_num)
         self.cur_task = int(cur_task)
         if not 0 <= self.cur_task < self.expert_num:
             raise ValueError(f"Invalid PureLoRA task {cur_task} for {expert_num} experts")
-        super().__init__(
-            adapter_name, in_features, out_features, r, lora_alpha, lora_dropout, fan_in_fan_out, **kwargs
-        )
-        router = torch.zeros(self.expert_num, dtype=torch.float32)
+
+    def _init_router(self, train_signal):
+        router = torch.zeros(self.expert_num, dtype=torch.float32, device=self.weight.device)
         router[self.cur_task] = 1.0
         self.register_buffer("router", router, persistent=False)
         self.train(train_signal)
+
+    def _base_forward(self, x):
+        return F.linear(x, transpose(self.weight, self.fan_in_fan_out), bias=self.bias)
 
     def update_layer(self, adapter_name, r, lora_alpha, lora_dropout, init_lora_weights):
         if r <= 0 or r % self.expert_num:
@@ -160,7 +179,8 @@ class PureLoRALinear(Linear):
         self.lora_B[adapter_name] = PureLoRALinearB(r, self.out_features, self.expert_num, self.cur_task)
         if init_lora_weights:
             self.reset_lora_parameters(adapter_name)
-        self.to(self.weight.device)
+        self.lora_A[adapter_name].to(self.weight.device)
+        self.lora_B[adapter_name].to(self.weight.device)
 
     def reset_lora_parameters(self, adapter_name):
         for a, b in zip(self.lora_A[adapter_name].loraA, self.lora_B[adapter_name].loraB):
@@ -171,7 +191,7 @@ class PureLoRALinear(Linear):
         raise ValueError("Input-dependent PureLoRA experts cannot be merged into one static weight.")
 
     def forward(self, x, **kwargs):
-        result = F.linear(x, transpose(self.weight, self.fan_in_fan_out), bias=self.bias)
+        result = self._base_forward(x)
         adapter = self.active_adapter
         if self.disable_adapters or adapter not in self.lora_A:
             return result
@@ -179,6 +199,29 @@ class PureLoRALinear(Linear):
             self.lora_dropout[adapter](x), self.lora_B[adapter], self.router
         )
         return (result + delta * self.scaling[adapter]).to(x.dtype)
+
+
+class _WrappedPureLoRALinear(PureLoRALinear):
+    def __init__(self, adapter_name, target, config, train_signal):
+        # Reuse the original kernel, quantization state and train/eval behavior.
+        nn.Module.__init__(self)
+        LoraLayer.__init__(self, target.in_features, target.out_features)
+        self._init_slots(config.expert_num, config.cur_task)
+        self.base_layer = target
+        self.active_adapter = adapter_name
+        self.update_layer(adapter_name, config.r, config.lora_alpha, config.lora_dropout, config.init_lora_weights)
+        self._init_router(train_signal)
+
+    @property
+    def weight(self):
+        return self.base_layer.weight
+
+    @property
+    def bias(self):
+        return self.base_layer.bias
+
+    def _base_forward(self, x):
+        return self.base_layer(x)
 
 
 def apply_purelora_expert_trainable_mask(model: nn.Module, cur_task: int, adapter_name: str = "default") -> None:

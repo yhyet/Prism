@@ -83,8 +83,8 @@ class PureloraIntegration(CLIntegration):
         tokenizer = model.tokenizer
         ids = input_ids.masked_fill(input_ids == IMAGE_TOKEN_INDEX, tokenizer.pad_token_id or 0)
         decoded = tokenizer.batch_decode(ids.cpu(), skip_special_tokens=True)
-        # Drop the Vicuna system line and the assistant response before encoding.
-        prompts = [s.partition("\n")[2].split(" ASSISTANT", 1)[0] for s in decoded]
+        # Vicuna puts text-only questions on the same line as the system prompt.
+        prompts = [s.partition(" ASSISTANT:")[0].split("USER:", 1)[-1].strip() for s in decoded]
         tokens = clip(prompts, padding="longest", max_length=77, truncation=True, return_tensors="pt")
         features = tower(tokens.to(input_ids.device))
         return features[0] if isinstance(features, tuple) else features
@@ -124,6 +124,15 @@ class PureloraIntegration(CLIntegration):
     def on_input_prep(self, model, args, kwargs, context):
         images = kwargs.get("images")
         input_ids = kwargs.get("input_ids", args[0] if args else None)
+        if model._base_model.training and images is not None and input_ids is not None:
+            # The collator pads text-only rows with a dummy image for LLaVA.
+            has_image = input_ids.eq(IMAGE_TOKEN_INDEX).any(dim=1)
+            if not has_image.any():
+                images = None
+            elif not has_image.all():
+                images = images[has_image] if torch.is_tensor(images) else [
+                    img for img, keep in zip(images, has_image.tolist()) if keep
+                ]
         image = extract_routing_image_features(model, images) if images is not None else None
         text = self._text_features(model, input_ids)
         if image is None and text is None:
@@ -163,6 +172,10 @@ class PureloraIntegration(CLIntegration):
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         torch.save(state, Path(output_dir) / self.STATE_FILE)
         return True
+
+    def resume_adapter(self, model, checkpoint):
+        model._base_model.load_adapter(checkpoint, adapter_name="default", is_trainable=True)
+        self.load_extra_state(checkpoint, model=model)
 
     def load_extra_state(self, load_dir, model=None):
         state = torch.load(Path(load_dir) / self.STATE_FILE, map_location="cpu", weights_only=True)

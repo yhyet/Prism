@@ -19,6 +19,7 @@ from backbone.shared.runtime_logging import disable_torch_init
 from .inference_engine import (
     BaseInferenceAdapter,
     InferenceContext,
+    _resolved_cl_method,
     decode_new_tokens,
     default_generate,
     read_image,
@@ -174,6 +175,9 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
         """Called when the model is ready."""
         disable_torch_init()
 
+        # PureLoRA already loaded both towers and keeps its prototypes in the integration.
+        if _resolved_cl_method(context.args) == "purelora":
+            return
         if hasattr(context.model, 'initialize_text_modules'):
             context.model.initialize_text_modules(context.args)
             print("Text tower modules initialized")
@@ -198,6 +202,9 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
         return self.infer_batch([sample], context)[0]
 
     def infer_batch(self, samples: List[Dict[str, Any]], context: InferenceContext) -> List[Dict[str, str]]:
+        # LLaVA consumes one image slot per row, even for text-only prompts.
+        if len({bool(sample.get("image")) for sample in samples}) > 1:
+            return [self.infer_one(sample, context) for sample in samples]
         if getattr(context.args, "answer_prompter", False):
             # Fallback to serial for answer_prompter logic due to its interactive step
             outputs = []
@@ -263,14 +270,15 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
             padded_input_ids.append(padded)
             attention_mask.append(mask)
 
-        input_ids = torch.stack(padded_input_ids).cuda()
-        attention_mask = torch.stack(attention_mask).cuda()
+        input_ids = torch.stack(padded_input_ids).to(context.model.device)
+        attention_mask = torch.stack(attention_mask).to(input_ids.device)
 
         if len(images_list) > 0:
+            img_device, img_dtype = _vision_input_device_dtype(context)
             if all(img.shape == images_list[0].shape for img in images_list):
-                images = torch.stack(images_list).half().cuda()
+                images = torch.stack(images_list).to(img_device, img_dtype)
             else:
-                images = [img.half().cuda() for img in images_list]
+                images = [img.to(img_device, img_dtype) for img in images_list]
         else:
             images = None
 
@@ -313,7 +321,8 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
                 context.args.image_folder, sample["image"]))
             image_tensor = context.image_processor.preprocess(
                 image, return_tensors="pt")["pixel_values"][0]
-            images = image_tensor.unsqueeze(0).half().cuda()
+            img_device, img_dtype = _vision_input_device_dtype(context)
+            images = image_tensor.unsqueeze(0).to(img_device, img_dtype)
 
             if getattr(context.model.config, "mm_use_im_start_end", False):
                 qs = DEFAULT_IM_START_TOKEN + DEFAULT_IMAGE_TOKEN + \
@@ -337,7 +346,7 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
         # Tokenize
         input_ids = tokenizer_image_token(
             prompt, context.tokenizer, IMAGE_TOKEN_INDEX, return_tensors="pt")
-        input_ids = input_ids.unsqueeze(0).cuda()
+        input_ids = input_ids.unsqueeze(0).to(context.model.device)
 
         # Stop string
         stop_str = conv.sep if conv.sep_style != SeparatorStyle.TWO else conv.sep2
@@ -370,7 +379,7 @@ class ScienceQATaskAdapter(BaseInferenceAdapter):
                 context.tokenizer,
                 IMAGE_TOKEN_INDEX,
                 return_tensors="pt",
-            ).unsqueeze(0).cuda()
+            ).unsqueeze(0).to(input_ids.device)
 
             answer_output_ids = default_generate(
                 context.model,

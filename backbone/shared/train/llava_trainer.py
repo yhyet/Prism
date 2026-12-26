@@ -19,6 +19,34 @@ from backbone.shared.data import LengthGroupedSampler
 
 class MLLMTrainer(Trainer):
 
+    def _load_from_checkpoint(self, resume_from_checkpoint, model=None):
+        # HF cannot recognize a PEFT adapter inside CLModel as a full checkpoint.
+        target = self.model if model is None else model
+        restore = getattr(getattr(target, "_integration", None), "resume_adapter", None)
+        if restore is None:
+            return super()._load_from_checkpoint(resume_from_checkpoint, model)
+        restore(target, resume_from_checkpoint)
+
+    def _load_optimizer_and_scheduler(self, checkpoint):
+        # DeepSpeed restores the model directly and bypasses _load_from_checkpoint.
+        if checkpoint and self.is_deepspeed_enabled:
+            integration = getattr(self.model, "_integration", None)
+            if hasattr(integration, "resume_adapter"):
+                integration.load_extra_state(checkpoint, model=self.model)
+        return super()._load_optimizer_and_scheduler(checkpoint)
+
+    def _load_rng_state(self, checkpoint):
+        # Transformers 4.31 stores NumPy's uint32 RNG array in the checkpoint.
+        if not hasattr(getattr(self.model, "_integration", None), "resume_adapter") or not hasattr(
+            torch.serialization, "safe_globals"
+        ):
+            return super()._load_rng_state(checkpoint)
+        import numpy as np
+
+        rng_types = [np._core.multiarray._reconstruct, np.ndarray, np.dtype, type(np.dtype(np.uint32))]
+        with torch.serialization.safe_globals(rng_types):
+            return super()._load_rng_state(checkpoint)
+
     def training_step(self, model: nn.Module, inputs: Dict[str, Any]) -> torch.Tensor:
         """After backward: ``CLIntegration.on_training_batch_end`` (each micro-batch under gradient accumulation)."""
         loss = super().training_step(model, inputs)

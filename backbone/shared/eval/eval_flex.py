@@ -77,14 +77,29 @@ def score_one(metric, pred, gt):
     return float(pred == gt)
 
 
+def load_checked_predictions(test_file, result_file):
+    """Require exactly one prediction per FLEX test question, independent of order."""
+    questions = load_json(test_file)
+    expected = {str(item["question_id"]) for item in questions}
+    if len(expected) != len(questions):
+        raise ValueError(f"Duplicate FLEX question IDs in {test_file}")
+    rows = load_jsonl(result_file)
+    predictions = {str(row["question_id"]): row["text"] for row in rows}
+    duplicates = len(rows) - len(predictions)
+    if duplicates or predictions.keys() != expected:
+        raise ValueError(
+            f"Invalid FLEX predictions in {result_file}: "
+            f"missing={len(expected - predictions.keys())}, "
+            f"unexpected={len(predictions.keys() - expected)}, duplicates={duplicates}"
+        )
+    return questions, predictions
+
+
 def evaluate(annotation_file, result_file, metric):
-    annotations = {str(item["question_id"]): item for item in load_json(annotation_file)}
-    predictions = {str(row["question_id"]): row["text"] for row in load_jsonl(result_file)}
+    annotations, predictions = load_checked_predictions(annotation_file, result_file)
     scores = []
-    for qid, item in annotations.items():
-        if qid not in predictions:
-            continue
-        pred = predictions[qid]
+    for item in annotations:
+        pred = predictions[str(item["question_id"])]
         answers = item.get("accepted_answers") or [item["answer"]]
         if metric == "imagenet":
             aliases = item.get("imagenet_words", "").split(",")
@@ -107,6 +122,9 @@ def evaluate(annotation_file, result_file, metric):
 
 
 def evaluate_caption(args):
+    # COCO annotations use image IDs, not the question IDs used for inference.
+    load_checked_predictions(Path(args.annotation_file).with_name("test_3000.json"), args.result_file)
+
     from pycocoevalcap.bleu.bleu import Bleu
     from pycocoevalcap.cider.cider import Cider
     from pycocoevalcap.meteor.meteor import Meteor
