@@ -83,6 +83,7 @@ Each method is selected with `--method <id>` (folder under `method/custom/<id>/`
 | SAME | `same` | [SAME: Stabilized Mixture-of-Experts for Multimodal Continual Instruction Tuning](https://arxiv.org/abs/2602.01990) |
 | CRAM | `cram` | [CRAM: Centroid-Routing and Adaptive MoE for Multimodal Continual Instruction Tuning](https://arxiv.org/abs/2606.02502) |
 | DRAPE | `drape` | [Dynamic Cross-Modal Prompt Generation for Multimodal Continual Instruction Tuning](https://arxiv.org/pdf/2605.10765) |
+| PureLoRA | `purelora` | [Beyond Routing Saturation: A Long-Horizon Class-Incremental Perspective on Expert Routing in Multimodal Continual Instruction Tuning](https://arxiv.org/abs/2608.01437) |
 | Zero-shot | `zeroshot` | [Visual Instruction Tuning](https://arxiv.org/abs/2304.08485) |
 
 > 💡 **Adding a new method?** Implement `method/custom/<your_method>/integration.py` and register it with `@CLMethodFactory.register("your_method")`.
@@ -121,13 +122,14 @@ You can plug in additional backbones under `config/backbone/` and `backbone/`, t
 
 ### 3. Datasets
 
-PRISM currently supports three benchmarks:
+PRISM currently supports four benchmarks:
 
 | Benchmark | `--benchmark` | Tasks | Reference |
 | :--- | :--- | :---: | :--- |
 | **CoIN** | `coin` | 8 | [Paper](https://arxiv.org/abs/2403.08350) · [Benchmark](https://github.com/zackschen/CoIN/tree/CoIN) |
 | **UCIT** | `ucit` | 6 | [Paper](https://arxiv.org/abs/2503.12941) · [Benchmark](https://github.com/Ghy0501/HiDe-LLaVA) |
 | **TriGap** | `trigap` | 10 | [Paper](https://arxiv.org/abs/2602.01990) · [Benchmark](https://huggingface.co/datasets/JuntaoTang/TriGap) |
+| **FLEX** | `flex` | 34 | [Paper](https://arxiv.org/abs/2608.01437) · [Instructions](https://huggingface.co/datasets/yhyet/FLEX) · [Image sources](https://github.com/RINC-CL/FLEX/blob/main/data/FLEX/IMAGE_SOURCES.md) |
 
 A benchmark typically has an **image folder** and an **instruction folder**. JSON files in the instruction folder reference image paths, so your on-disk layout must match those paths.
 
@@ -136,6 +138,21 @@ Set benchmark paths in `config/benchmarks/<benchmark>.py` (e.g., `TRIGAP_IMAGE_D
 For quick experiments, you can use smaller **sub-splits**: sample the instruction JSON yourself, save it with a `_sub` suffix (e.g., `train_sub.json`), and set `"use_sub_dataset": true` in `config/run_config.py`.
 
 You can add custom benchmarks under `config/benchmarks/` and register them in `config/benchmarks/__init__.py`.
+
+#### PureLoRA on FLEX
+
+PureLoRA trains one independent LoRA expert per task (rank 8 on FLEX). At inference it mixes the learned experts using image and text similarity to CLIP prototypes, without a test task ID.
+
+Extract [FLEX_instructions.zip](https://huggingface.co/datasets/yhyet/FLEX/resolve/main/FLEX_instructions.zip) and set `FLEX_ROOT` to the extracted `FLEX` directory containing `instructions/`. Images are distributed separately. Set `PRISM_COIN_ROOT`, `PRISM_UCIT_ROOT`, `PRISM_TRIGAP_IMAGE_ROOT`, and `PRISM_MLLM_CL_ROOT` as shown in the [image layout guide](https://github.com/RINC-CL/FLEX/blob/main/data/FLEX/IMAGE_SOURCES.md).
+
+After configuring the backbone paths below, try the first two tasks:
+
+```bash
+python run.py train 0 1 --benchmark flex --method purelora --backbone llava --gpus 0
+python run.py infer 0 1 --benchmark flex --method purelora --backbone llava --gpus 0 --checkpoint-task 1 --checkpoint-suffix _llava
+```
+
+For the full sequence use task IDs 0–33 in order and evaluate with `--checkpoint-task 33`. Keep `purelora_state.pt` alongside the adapter weights; it stores the routing prototypes.
 
 ### 4. Paths and Config
 

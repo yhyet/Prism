@@ -5,8 +5,6 @@ from .eval_default import (
     load_jsonl,
     write_text_result,
 )
-from .eval_caption import eval_single as eval_caption_single
-from .eval_caption import create_coco_type, merge_captions
 from .eval_deepseek_r1 import eval_single, deepseek_chat_final
 
 import os
@@ -144,6 +142,8 @@ class CaptionEvaluator(BaseEvaluator):
         parser.add_argument("--output-dir", type=str, default=None)
 
     def evaluate(self, args: Any) -> Dict[str, Any]:
+        from .eval_caption import create_coco_type, merge_captions, eval_single as eval_caption_single
+
         output_file, total = create_coco_type(
             args.annotation_file, args.result_file, args.output_dir)
         ans_gt_file = os.path.join(args.output_dir, 'ans_gt.json')

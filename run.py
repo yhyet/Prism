@@ -176,6 +176,8 @@ def _benchmark_dir_name(benchmark: str) -> str:
         return "CoIN"
     elif benchmark.lower() == "ucit":
         return "UCIT"
+    elif benchmark.lower() == "flex":
+        return "FLEX"
     else:
         return benchmark
 
@@ -817,7 +819,7 @@ def _run_inference_parallel(
 
 def _run_evaluation(task: dict, *, result_file: Path, output_dir: Path):
     eval_config = task["eval"]
-    eval_task = EVAL_TASK_MAP.get(task["name"])
+    eval_task = eval_config.get("eval_task") or EVAL_TASK_MAP.get(task["name"])
     if eval_task is None:
         raise SystemExit(f"No evaluation task mapping for {task['name']}")
 
@@ -1257,7 +1259,7 @@ def cmd_infer(args: argparse.Namespace) -> int:
                         _log_line(f"Warning: {chunk_file} not found", log_file=log_path, mirror=mirror, lock=log_lock)
 
             _log_line("\nRunning evaluation...", log_file=log_path, mirror=mirror, lock=log_lock)
-            eval_task = EVAL_TASK_MAP.get(task["name"])
+            eval_task = task["eval"].get("eval_task") or EVAL_TASK_MAP.get(task["name"])
             if eval_task is None:
                 raise RuntimeError(f"No evaluation task mapping for {task['name']}")
             eval_cmd = [sys.executable, "-m", "backbone.shared.eval.eval_unified", eval_task]

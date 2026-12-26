@@ -80,7 +80,14 @@ def evaluate_ocrvqa(annotation_file: str, result_file: str, output_dir: Optional
 
 
 def evaluate_textvqa(annotation_file: str, result_file: str, output_dir: Optional[str]) -> Dict[str, Any]:
-    annotations = load_json(annotation_file)["data"]
+    annotations = load_json(annotation_file)
+    if isinstance(annotations, dict):
+        annotations = annotations["data"]
+    else:
+        # FLEX provides one canonical answer, not ten annotators per question.
+        for item in annotations:
+            if "answers" not in item:
+                item["answers"] = [item["answer"]] * 10
     annotations = {str(item["question_id"]): item for item in annotations}
     results = load_jsonl(result_file)
 
@@ -810,6 +817,8 @@ class GQAEvaluator(BaseEvaluator):
 
 
 def build_registry() -> EvaluatorRegistry:
+    from .eval_flex import FLEXEvaluator
+
     registry = EvaluatorRegistry()
     registry.register(VQAv2Evaluator())
     registry.register(VizWizEvaluator())
@@ -819,6 +828,7 @@ def build_registry() -> EvaluatorRegistry:
     registry.register(GroundingEvaluator())
     registry.register(ScienceQAEvaluator())
     registry.register(GQAEvaluator())
+    registry.register(FLEXEvaluator())
 
     # UCIT evaluators
     from .eval_ucit import (
